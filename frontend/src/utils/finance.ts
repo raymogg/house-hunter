@@ -3,7 +3,8 @@ import type { Apartment, FinancialMetrics } from '../types';
 export interface MetricsInput {
   asking_price: number;
   our_offer: number;
-  estimated_rental_yield: number;
+  estimated_rental_yield?: number;
+  weekly_rent?: number;
   body_corp_annual: number;
   council_fees_annual: number;
   other_annual_fees?: number;
@@ -12,9 +13,20 @@ export interface MetricsInput {
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
+export function weeklyRentToYieldPct(
+  weeklyRent: number,
+  effectivePrice: number
+): number {
+  const rent = Math.max(0, Number(weeklyRent) || 0);
+  const price = Math.max(0, Number(effectivePrice) || 0);
+  if (price <= 0) return 0;
+  return Math.min(100, Math.round(((rent * 52) / price) * 1000000) / 10000);
+}
+
 /**
  * Exact mirror of backend/app/calculations.py `calculate_metrics`
  * so slider & input tweaks update with 0ms lag before saving.
+ * When `weekly_rent` is provided, rent stays fixed while offer price changes.
  */
 export function calculateMetrics(input: MetricsInput): FinancialMetrics {
   const asking = Math.max(0, Number(input.asking_price) || 0);
@@ -27,7 +39,10 @@ export function calculateMetrics(input: MetricsInput): FinancialMetrics {
 
   const effectivePrice = offer > 0 ? offer : asking;
 
-  const grossAnnualRent = effectivePrice * (rentalYield / 100);
+  const grossAnnualRent =
+    input.weekly_rent !== undefined
+      ? Math.max(0, Number(input.weekly_rent) || 0) * 52
+      : effectivePrice * (rentalYield / 100);
   const grossMonthlyRent = grossAnnualRent / 12;
   const weeklyRent = grossAnnualRent / 52;
 

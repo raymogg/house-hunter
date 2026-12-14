@@ -37,6 +37,7 @@ import {
   formatAUD,
   formatPct,
   formatRelativeDate,
+  weeklyRentToYieldPct,
 } from '../utils/finance';
 
 interface ApartmentDrawerProps {
@@ -62,7 +63,7 @@ interface DraftState {
   internal_sqm: string;
   asking_price: number;
   our_offer: number;
-  estimated_rental_yield: number;
+  weekly_rent: number;
   body_corp_annual: number;
   council_fees_annual: number;
   other_annual_fees: number;
@@ -84,7 +85,7 @@ function buildDraft(apt: Apartment): DraftState {
     internal_sqm: apt.internal_sqm != null ? String(apt.internal_sqm) : '',
     asking_price: apt.asking_price,
     our_offer: apt.our_offer > 0 ? apt.our_offer : apt.asking_price,
-    estimated_rental_yield: apt.estimated_rental_yield,
+    weekly_rent: Math.round(apt.metrics.weekly_rent),
     body_corp_annual: apt.body_corp_annual,
     council_fees_annual: apt.council_fees_annual,
     other_annual_fees: apt.other_annual_fees,
@@ -106,6 +107,7 @@ export function ApartmentDrawer({
   const [bodyCorpPeriod, setBodyCorpPeriod] = useState<FeePeriod>('quarter');
   const [councilPeriod, setCouncilPeriod] = useState<FeePeriod>('annual');
   const [showMoreDetails, setShowMoreDetails] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [statusSaving, setStatusSaving] = useState(false);
@@ -135,6 +137,7 @@ export function ApartmentDrawer({
     }
     setDraft(buildDraft(apartment));
     setShowMoreDetails(false);
+    setEditingTitle(false);
     setActiveTab('details');
     setConfirmDiscard(false);
     setConfirmDelete(false);
@@ -177,7 +180,7 @@ export function ApartmentDrawer({
       draft.internal_sqm !== savedDraft.internal_sqm ||
       Math.round(draft.asking_price) !== Math.round(savedDraft.asking_price) ||
       Math.round(draft.our_offer) !== Math.round(savedDraft.our_offer) ||
-      Math.abs(draft.estimated_rental_yield - savedDraft.estimated_rental_yield) > 0.004 ||
+      Math.round(draft.weekly_rent) !== Math.round(savedDraft.weekly_rent) ||
       Math.round(draft.body_corp_annual) !== Math.round(savedDraft.body_corp_annual) ||
       Math.round(draft.council_fees_annual) !== Math.round(savedDraft.council_fees_annual) ||
       Math.round(draft.other_annual_fees) !== Math.round(savedDraft.other_annual_fees) ||
@@ -199,6 +202,10 @@ export function ApartmentDrawer({
     if (!apartment) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (editingTitle) {
+          setEditingTitle(false);
+          return;
+        }
         if (hasChanges) {
           setConfirmDiscard(true);
         } else {
@@ -208,14 +215,14 @@ export function ApartmentDrawer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [apartment, hasChanges, onClose]);
+  }, [apartment, hasChanges, editingTitle, onClose]);
 
   const liveMetrics = useMemo(() => {
     if (!draft) return null;
     return calculateMetrics({
       asking_price: draft.asking_price,
       our_offer: draft.our_offer,
-      estimated_rental_yield: draft.estimated_rental_yield,
+      weekly_rent: draft.weekly_rent,
       body_corp_annual: draft.body_corp_annual,
       council_fees_annual: draft.council_fees_annual,
       other_annual_fees: draft.other_annual_fees,
@@ -228,7 +235,7 @@ export function ApartmentDrawer({
     return calculateYieldBands({
       asking_price: draft.asking_price,
       our_offer: draft.our_offer,
-      estimated_rental_yield: draft.estimated_rental_yield,
+      weekly_rent: draft.weekly_rent,
       body_corp_annual: draft.body_corp_annual,
       council_fees_annual: draft.council_fees_annual,
       other_annual_fees: draft.other_annual_fees,
@@ -252,20 +259,8 @@ export function ApartmentDrawer({
     Math.ceil((baseAnchor * 1.15) / 5000) * 5000,
     Math.ceil(draft.our_offer / 5000) * 5000
   );
-
-  const handleWeeklyRentChange = (weeklyVal: number) => {
-    const cleanWeekly = Math.max(0, weeklyVal);
-    const effective = draft.our_offer > 0 ? draft.our_offer : draft.asking_price;
-    if (effective > 0) {
-      const nextYield = Math.min(
-        30,
-        Math.round(((cleanWeekly * 52) / effective) * 10000) / 100
-      );
-      setDraft((prev) =>
-        prev ? { ...prev, estimated_rental_yield: nextYield } : prev
-      );
-    }
-  };
+  const sliderMinRent = Math.min(200, Math.floor(draft.weekly_rent / 50) * 50);
+  const sliderMaxRent = Math.max(1200, Math.ceil((draft.weekly_rent + 200) / 50) * 50);
 
   const handleSave = async () => {
     if (!draft.title.trim()) {
@@ -275,6 +270,10 @@ export function ApartmentDrawer({
     setError(null);
     setSaving(true);
     try {
+      const effectivePrice =
+        draft.our_offer > 0 ? draft.our_offer : draft.asking_price;
+      const computedYield = weeklyRentToYieldPct(draft.weekly_rent, effectivePrice);
+
       const updated = await onSavePatch(apartment.id, {
         title: draft.title.trim(),
         suburb: draft.suburb.trim() || null,
@@ -288,7 +287,7 @@ export function ApartmentDrawer({
           draft.internal_sqm !== '' ? parseInt(draft.internal_sqm, 10) : null,
         asking_price: Math.round(draft.asking_price),
         our_offer: Math.round(draft.our_offer),
-        estimated_rental_yield: Number(draft.estimated_rental_yield.toFixed(2)),
+        estimated_rental_yield: computedYield,
         body_corp_annual: Math.round(draft.body_corp_annual),
         council_fees_annual: Math.round(draft.council_fees_annual),
         other_annual_fees: Math.round(draft.other_annual_fees),
@@ -297,6 +296,7 @@ export function ApartmentDrawer({
         agent_phone: draft.agent_phone.trim() || null,
       });
       setDraft(buildDraft(updated));
+      setEditingTitle(false);
       setConfirmDiscard(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save changes.');
@@ -427,9 +427,37 @@ export function ApartmentDrawer({
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <h2 className="truncate text-lg font-bold text-[#18181B]">
-                  {draft.title || apartment.title}
-                </h2>
+                {editingTitle ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={draft.title}
+                    onChange={(e) =>
+                      setDraft((p) => (p ? { ...p, title: e.target.value } : p))
+                    }
+                    onBlur={() => setEditingTitle(false)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        setEditingTitle(false);
+                      }
+                    }}
+                    placeholder="Apartment name / address"
+                    className="min-w-0 flex-1 rounded-lg border border-teal-500 bg-white px-2 py-0.5 text-lg font-bold text-[#18181B] focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEditingTitle(true)}
+                    title="Click to edit name"
+                    className="group inline-flex min-w-0 items-center gap-1.5 rounded-lg -ml-1.5 px-1.5 py-0.5 text-left transition hover:bg-stone-100 cursor-text"
+                  >
+                    <h2 className="truncate text-lg font-bold text-[#18181B]">
+                      {draft.title || apartment.title}
+                    </h2>
+                    <Pencil className="h-3.5 w-3.5 shrink-0 text-stone-300 transition group-hover:text-stone-600" />
+                  </button>
+                )}
                 {draft.listing_url && (
                   <a
                     href={draft.listing_url}
@@ -688,64 +716,50 @@ export function ApartmentDrawer({
                   />
                 </div>
 
-                {/* Estimated Rental Yield & Weekly Rent */}
+                {/* Weekly Rent (Independent Input -> Yield updates automatically) */}
                 <div className="space-y-2 border-t border-stone-100 pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-sm font-semibold text-[#18181B]">
-                      Estimated Rent / Yield
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <div className="flex items-center gap-1">
-                        <span className="text-xs text-stone-400">$</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="10"
-                          value={Math.round(liveMetrics.weekly_rent)}
-                          onChange={(e) =>
-                            handleWeeklyRentChange(Number(e.target.value) || 0)
-                          }
-                          className="w-20 rounded-xl border border-teal-200 bg-teal-50/40 px-2.5 py-1.5 text-right text-sm font-bold text-teal-900 tabular-nums focus:border-teal-600 focus:bg-white focus:outline-none"
-                        />
-                        <span className="text-xs text-stone-500">/wk</span>
-                      </div>
-                      <span className="text-stone-300">·</span>
-                      <div className="flex items-center gap-1">
-                        <input
-                          type="number"
-                          min="0"
-                          max="25"
-                          step="0.05"
-                          value={draft.estimated_rental_yield}
-                          onChange={(e) =>
-                            setDraft((p) =>
-                              p
-                                ? {
-                                    ...p,
-                                    estimated_rental_yield: Math.max(
-                                      0,
-                                      Math.min(30, Number(e.target.value) || 0)
-                                    ),
-                                  }
-                                : p
-                            )
-                          }
-                          className="w-20 rounded-xl border border-[#E7E5E4] bg-[#F8F7F4] px-2.5 py-1.5 text-right text-sm font-bold text-[#18181B] tabular-nums focus:border-teal-600 focus:bg-white focus:outline-none"
-                        />
-                        <span className="text-xs text-stone-500">%</span>
-                      </div>
+                    <div>
+                      <label className="text-sm font-semibold text-[#18181B]">
+                        Estimated Rent
+                      </label>
+                      <p className="text-xs text-stone-500 tabular-nums">
+                        {formatPct(liveBands.base.gross_yield_pct, 2)} gross ·{' '}
+                        {formatAUD(liveMetrics.gross_monthly_rent)}/mo
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className="text-sm text-stone-400">$</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="10"
+                        value={Math.round(draft.weekly_rent)}
+                        onChange={(e) =>
+                          setDraft((p) =>
+                            p
+                              ? {
+                                  ...p,
+                                  weekly_rent: Math.max(0, Number(e.target.value) || 0),
+                                }
+                              : p
+                          )
+                        }
+                        className="w-24 rounded-xl border border-[#E7E5E4] bg-[#F8F7F4] px-3 py-1.5 text-right text-sm font-bold text-[#18181B] tabular-nums focus:border-teal-600 focus:bg-white focus:outline-none"
+                      />
+                      <span className="text-xs font-medium text-stone-500">/wk</span>
                     </div>
                   </div>
                   <input
                     type="range"
                     className="yield-slider"
-                    min={2.0}
-                    max={10.0}
-                    step={0.05}
-                    value={Math.max(2, Math.min(10, draft.estimated_rental_yield))}
+                    min={sliderMinRent}
+                    max={sliderMaxRent}
+                    step={10}
+                    value={draft.weekly_rent}
                     onChange={(e) =>
                       setDraft((p) =>
-                        p ? { ...p, estimated_rental_yield: Number(e.target.value) } : p
+                        p ? { ...p, weekly_rent: Number(e.target.value) } : p
                       )
                     }
                   />

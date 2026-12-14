@@ -17,7 +17,12 @@ import {
   type ApartmentSource,
   type ImportResponse,
 } from '../types';
-import { calculateMetrics, formatAUD, formatPct } from '../utils/finance';
+import {
+  calculateMetrics,
+  formatAUD,
+  formatPct,
+  weeklyRentToYieldPct,
+} from '../utils/finance';
 
 interface AddApartmentModalProps {
   open: boolean;
@@ -51,8 +56,7 @@ export function AddApartmentModal({
 
   const [askingPrice, setAskingPrice] = useState<string>('550000');
   const [ourOffer, setOurOffer] = useState<string>('550000');
-  const [offerEdited, setOfferEdited] = useState(false);
-  const [estimatedYield, setEstimatedYield] = useState<string>('5.2');
+  const [weeklyRent, setWeeklyRent] = useState<string>('550');
 
   const [bodyCorpPeriod, setBodyCorpPeriod] = useState<FeePeriod>('quarter');
   const [bodyCorpInput, setBodyCorpInput] = useState<string>('850');
@@ -95,15 +99,14 @@ export function AddApartmentModal({
       const off = d.our_offer && d.our_offer > 0 ? d.our_offer : ask;
       setAskingPrice(d.asking_price ? String(Math.round(d.asking_price)) : '');
       setOurOffer(d.our_offer ? String(Math.round(d.our_offer)) : d.asking_price ? String(Math.round(d.asking_price)) : '');
-      setOfferEdited(Boolean(d.our_offer && d.asking_price && d.our_offer !== d.asking_price));
 
-      if (d.estimated_rental_yield) {
-        setEstimatedYield(String(d.estimated_rental_yield));
-      } else if (d.weekly_rent_estimate && off > 0) {
-        const calcYield = ((d.weekly_rent_estimate * 52) / off) * 100;
-        setEstimatedYield(calcYield.toFixed(2));
+      if (d.weekly_rent_estimate && d.weekly_rent_estimate > 0) {
+        setWeeklyRent(String(Math.round(d.weekly_rent_estimate)));
+      } else if (d.estimated_rental_yield && off > 0) {
+        const calcWeekly = (off * (d.estimated_rental_yield / 100)) / 52;
+        setWeeklyRent(String(Math.round(calcWeekly)));
       } else {
-        setEstimatedYield('5.2');
+        setWeeklyRent('550');
       }
 
       if (d.body_corp_annual != null && d.body_corp_annual > 0) {
@@ -139,8 +142,7 @@ export function AddApartmentModal({
       setInternalSqm('');
       setAskingPrice('550000');
       setOurOffer('550000');
-      setOfferEdited(false);
-      setEstimatedYield('5.2');
+      setWeeklyRent('550');
       setBodyCorpPeriod('quarter');
       setBodyCorpInput('850');
       setCouncilPeriod('annual');
@@ -176,21 +178,19 @@ export function AddApartmentModal({
       calculateMetrics({
         asking_price: parseFloat(askingPrice) || 0,
         our_offer: parseFloat(ourOffer) || parseFloat(askingPrice) || 0,
-        estimated_rental_yield: parseFloat(estimatedYield) || 0,
+        weekly_rent: parseFloat(weeklyRent) || 0,
         body_corp_annual: bodyCorpAnnual,
         council_fees_annual: councilAnnual,
       }),
-    [askingPrice, ourOffer, estimatedYield, bodyCorpAnnual, councilAnnual]
+    [askingPrice, ourOffer, weeklyRent, bodyCorpAnnual, councilAnnual]
   );
 
-  if (!open) return null;
+  const previewGrossYield = useMemo(() => {
+    const eff = parseFloat(ourOffer) || parseFloat(askingPrice) || 0;
+    return weeklyRentToYieldPct(parseFloat(weeklyRent) || 0, eff);
+  }, [askingPrice, ourOffer, weeklyRent]);
 
-  const handleAskingChange = (value: string) => {
-    setAskingPrice(value);
-    if (!offerEdited) {
-      setOurOffer(value);
-    }
-  };
+  if (!open) return null;
 
   const handleToggleBodyCorpPeriod = (next: FeePeriod) => {
     if (next === bodyCorpPeriod) return;
@@ -228,15 +228,15 @@ export function AddApartmentModal({
       if (d.internal_sqm != null) setInternalSqm(String(d.internal_sqm));
       if (d.asking_price != null && d.asking_price > 0) {
         setAskingPrice(String(Math.round(d.asking_price)));
-        if (!offerEdited) setOurOffer(String(Math.round(d.asking_price)));
+        if (!ourOffer) setOurOffer(String(Math.round(d.asking_price)));
       }
       if (d.asking_price_display) setAskingPriceDisplay(d.asking_price_display);
-      if (d.estimated_rental_yield != null) {
-        setEstimatedYield(String(d.estimated_rental_yield));
-      } else if (d.weekly_rent_estimate && (d.asking_price || parseFloat(askingPrice))) {
+      if (d.weekly_rent_estimate && d.weekly_rent_estimate > 0) {
+        setWeeklyRent(String(Math.round(d.weekly_rent_estimate)));
+      } else if (d.estimated_rental_yield != null && (d.asking_price || parseFloat(askingPrice))) {
         const base = d.asking_price || parseFloat(askingPrice);
         if (base > 0) {
-          setEstimatedYield((((d.weekly_rent_estimate * 52) / base) * 100).toFixed(2));
+          setWeeklyRent(String(Math.round((base * (d.estimated_rental_yield / 100)) / 52)));
         }
       }
       if (d.body_corp_annual != null && d.body_corp_annual > 0) {
@@ -274,7 +274,9 @@ export function AddApartmentModal({
 
     const askNum = parseFloat(askingPrice) || 0;
     const offerNum = parseFloat(ourOffer) || askNum;
-    const yieldNum = parseFloat(estimatedYield) || 0;
+    const weeklyNum = parseFloat(weeklyRent) || 0;
+    const effectivePrice = offerNum > 0 ? offerNum : askNum;
+    const yieldNum = weeklyRentToYieldPct(weeklyNum, effectivePrice);
 
     if (askNum <= 0 && offerNum <= 0) {
       setError('Please enter an asking price or offer price.');
@@ -587,7 +589,7 @@ export function AddApartmentModal({
                   min="0"
                   step="1000"
                   value={askingPrice}
-                  onChange={(e) => handleAskingChange(e.target.value)}
+                  onChange={(e) => setAskingPrice(e.target.value)}
                   placeholder="550000"
                   className="w-full rounded-xl border border-[#E7E5E4] bg-white px-3 py-2 text-sm font-medium tabular-nums focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/15"
                 />
@@ -607,10 +609,7 @@ export function AddApartmentModal({
                   min="0"
                   step="1000"
                   value={ourOffer}
-                  onChange={(e) => {
-                    setOurOffer(e.target.value);
-                    setOfferEdited(true);
-                  }}
+                  onChange={(e) => setOurOffer(e.target.value)}
                   placeholder="530000"
                   className="w-full rounded-xl border border-teal-200 bg-teal-50/25 px-3 py-2 text-sm font-semibold text-teal-950 tabular-nums focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/15"
                 />
@@ -618,20 +617,19 @@ export function AddApartmentModal({
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-stone-700">
-                  Est. Gross Yield (%)
+                  Est. Rent ($ / wk)
                 </label>
                 <input
                   type="number"
                   min="0"
-                  max="30"
-                  step="0.05"
-                  value={estimatedYield}
-                  onChange={(e) => setEstimatedYield(e.target.value)}
-                  placeholder="5.2"
+                  step="10"
+                  value={weeklyRent}
+                  onChange={(e) => setWeeklyRent(e.target.value)}
+                  placeholder="550"
                   className="w-full rounded-xl border border-[#E7E5E4] bg-white px-3 py-2 text-sm font-medium tabular-nums focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/15"
                 />
                 <p className="mt-0.5 text-[11px] text-stone-500 tabular-nums">
-                  ≈ {formatAUD(previewMetrics.weekly_rent)} / wk gross
+                  ≈ {formatPct(previewGrossYield, 2)} gross yield
                 </p>
               </div>
             </div>
